@@ -21,7 +21,7 @@ import Html exposing (Html)
 import Html.Attributes as Attributes
 import Markdown.Blocks as Blocks exposing (Reference)
 import Markdown.Punctuation exposing (isPunctuation)
-import Markdown.Scan as Scan exposing (byteAt, isBlankByte, isEscapable, part)
+import Markdown.Scan as Scan exposing (byteAt, isEscapable, part)
 
 
 {-| A `Heading` is of level 1 to 6. `Code` has the words after its first ```` ``` ````, such as `elm`, and its lines. The items of a list are blocks each;
