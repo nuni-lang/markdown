@@ -28,9 +28,8 @@ every text that somebody else wrote. It passes all examples of the specification
 
 All of it: `nuni doc Markdown`.
 
-## Where it is made
+## Status
 
-This repository is written from [`packages/markdown`](https://github.com/nuni-lang/nuni/tree/master/packages/markdown) of nuni, where its issues and
-changes belong. nuni is an alpha version, so both may change.
+nuni is an alpha version, so both the language and this package may change.
 
-`tests/commonmark.json` has the examples of the specification, under [CC BY-SA 4.0](tests/commonmark-LICENSE). It is under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), as you like.
+It is under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), as you like.
