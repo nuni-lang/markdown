@@ -63,7 +63,7 @@ blanksBefore bytes start end =
 
 isBlankByte : Int -> Bool
 isBlankByte byte =
-    byte == 32 || byte >= 9 && byte <= 13
+    byte == 32 || byte == 9 || byte == 10 || byte == 13
 
 
 {-| ASCII punctuation, which a `\` before it makes plain.
@@ -112,13 +112,15 @@ labelFrom bytes start i hasText =
             byteAt i bytes
     in
     if byte == 93 then
-        if hasText then
+        -- The limit counts characters, including backslashes. Only count
+        -- them when the byte length alone does not settle it.
+        if hasText && (i - start <= 1000 || String.length (part (start + 1) i bytes) <= 999) then
             Just (i + 1)
 
         else
             Nothing
 
-    else if byte == 91 || byte == 256 || i - start > 1000 then
+    else if byte == 91 || byte == 256 || i - start > 1 + 4 * 999 then
         Nothing
 
     else if byte == 92 && isEscapable (byteAt (i + 1) bytes) then
@@ -132,7 +134,19 @@ labelFrom bytes start i hasText =
 -}
 normal : String -> String
 normal text =
-    text |> trim |> String.map (\c -> if isBlankByte (Char.toCode c) then ' ' else c) |> String.split " " |> List.filter ((/=) "") |> String.join " " |> String.toLower |> String.toUpper
+    text |> trim |> String.map (\c -> if isBlankByte (Char.toCode c) then ' ' else c) |> String.split " " |> List.filter ((/=) "") |> String.join " " |> String.toLower |> foldCase
+
+
+{-| Default case folding keeps a dotless i distinct from i. Uppercasing
+the other runs still handles expansions such as ß and both forms of σ.
+-}
+foldCase : String -> String
+foldCase lower =
+    if String.contains "ı" lower then
+        lower |> String.split "ı" |> List.map String.toUpper |> String.join "ı"
+
+    else
+        String.toUpper lower
 
 
 destination : Bytes -> Int -> Maybe ( String, Int )

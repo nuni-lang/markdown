@@ -20,11 +20,14 @@ main =
         |> Markdown.safe
         |> Markdown.toHtml
         |> List.map Html.toString
-        |> String.join "\n"
+        |> String.concat
 ```
 
 `parse` gives a tree that can be changed before it is written. HTML in the text is kept unless it goes through `safe`, which belongs to
-every text that somebody else wrote. It passes all examples of the specification.
+every text that somebody else wrote. The tests compare the examples of the specification allowing differences in HTML escaping, empty tags and line breaks.
+
+The input is a complete string. Every input has a tree. The output is HTML, so there is no Markdown writer or source round trip. To bound resource use,
+the parser limits nesting (see `Markdown.parse`), reference expansion and the number of empty cells added to short table rows.
 
 All of it: `nuni doc Markdown`.
 

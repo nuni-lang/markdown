@@ -145,7 +145,15 @@ past { at, column } count line =
 
 rest : Line -> String
 rest line =
-    String.repeat line.ahead " " ++ part line.at (Bytes.width line.bytes) line.bytes
+    let
+        text =
+            part line.at (Bytes.width line.bytes) line.bytes
+    in
+    if line.ahead == 0 then
+        text
+
+    else
+        String.repeat line.ahead " " ++ text
 
 
 
@@ -156,7 +164,7 @@ document : String -> ( List Block, Dict String Reference )
 document text =
     let
         end =
-            linesOf (String.replace "\u{0000}" "\u{FFFD}" text)
+            linesOf text
                 |> List.foldl readLine { open = [ { kind = Page, from = 0, seen = 0, inner = [] } ], leaf = Nowhere, references = Dict.empty, line = 0 }
                 |> closeLeaf 0
                 |> closeTo 1
@@ -171,32 +179,38 @@ document text =
     )
 
 
-{-| The last one may have an end or not.
+{-| String.lines handles LF, CRLF and the optional last line ending.
+Normalize lone CR as well, without joining the two breaks of CR CR LF.
 -}
 linesOf : String -> List String
-linesOf text =
+linesOf source =
     let
-        lines =
-            (if String.contains "\r" text then
-                text |> String.replace "\r\n" "\n" |> String.replace "\r" "\n"
+        text =
+            if String.contains "\u{0000}" source then
+                String.replace "\u{0000}" "\u{FFFD}" source
 
-             else
-                text
-            )
-                |> String.split "\n"
+            else
+                source
     in
-    if List.last lines == Just "" then
-        List.take (List.length lines - 1) lines
+    if String.contains "\r" text then
+        text |> String.replace "\r\n" "\n" |> String.replace "\r" "\n" |> String.lines
 
     else
-        lines
+        String.lines text
 
 
 readLine : String -> State -> State
 readLine text before =
     let
+        start =
+            { bytes = Bytes.fromString text, at = 0, column = 0, ahead = 0 }
+
         ( matched, line ) =
-            match before.open (before.leaf == Nowhere) { bytes = Bytes.fromString text, at = 0, column = 0, ahead = 0 }
+            if List.length before.open == 1 then
+                ( 1, start )
+
+            else
+                match before.open (before.leaf == Nowhere) start
 
         there =
             first line
@@ -216,7 +230,7 @@ readLine text before =
             }
     in
     if matched < List.length state.open then
-        begin matched False line state
+        begin matched False line there state
 
     else
         case state.leaf of
@@ -232,23 +246,20 @@ readLine text before =
                     { state | leaf = Indented from (List.push (rest (advance 4 line)) lines) }
 
                 else
-                    begin matched False line state
+                    begin matched False line there state
 
             Tag kind from lines ->
                 if kind >= 6 && there.byte == 256 then
-                    begin matched False line state
+                    begin matched False line there state
 
                 else
                     tagLine kind from lines (rest line) state
 
-            Words _ _ ->
-                begin matched (there.byte /= 256) line state
-
-            Rows _ _ ->
-                begin matched (there.byte /= 256) line state
+            Words _ _ | Rows _ _ ->
+                begin matched (there.byte /= 256) line there state
 
             Nowhere ->
-                begin matched False line state
+                begin matched False line there state
 
 
 {-| All but the first so many go on in this line, which is empty.
@@ -316,21 +327,18 @@ match open isBare line =
 {-| What begins at a line, of which `matched` containers go on, and the leaf if `goesOn`. Those that do not are closed when something else begins, as
 words may go on with the paragraph that is open.
 -}
-begin : Int -> Bool -> Line -> State -> State
-begin matched goesOn line state =
+begin : Int -> Bool -> Line -> First -> State -> State
+begin matched goesOn line there state =
     let
-        there =
-            first line
-
         isInWords =
             goesOn && isWords state.leaf
     in
     if there.byte == 256 then
-        words matched goesOn line state
+        words matched goesOn line there state
 
     else if there.indent >= 4 then
         if isWords state.leaf then
-            words matched goesOn line state
+            words matched goesOn line there state
 
         else
             let
@@ -342,29 +350,29 @@ begin matched goesOn line state =
     else
         case starts there isInWords line state of
             Nothing ->
-                words matched goesOn line state
+                words matched goesOn line there state
 
             Just (InQuote after) ->
                 if List.length state.open >= deepest then
-                    words matched goesOn line state
+                    words matched goesOn line there state
 
                 else
                     let
                         closed =
                             ready matched state
                     in
-                    begin (List.length closed.open + 1) False after (push Quoted closed)
+                    begin (List.length closed.open + 1) False after (first after) (push Quoted closed)
 
             Just (InItem marker width after) ->
                 if List.length state.open >= deepest then
-                    words matched goesOn line state
+                    words matched goesOn line there state
 
                 else
                     let
                         closed =
                             forItem marker (closeTo matched (closeLeaf 1 state))
                     in
-                    begin (List.length closed.open + 1) False after (push (Item width) closed)
+                    begin (List.length closed.open + 1) False after (first after) (push (Item width) closed)
 
             Just (Whole block) ->
                 place { block, from = state.line, to = state.line, isLoose = False } (ready matched state)
@@ -414,12 +422,12 @@ starts there isInWords line state =
         fence () =
             fenced there state.line bytes
 
-        other () =
-            orElse (\_ -> if isInWords then underlined there bytes else Nothing)
-                (\_ ->
-                    orElse (\_ -> if isRule there.at bytes then Just (Whole Rule) else Nothing)
-                        (\_ -> orElse (\_ -> item there isInWords line) (\_ -> if isInWords then headed there bytes state.leaf else Nothing))
-                )
+        table () =
+            if isInWords then
+                headed there bytes state.leaf
+
+            else
+                Nothing
     in
     case there.byte of
         62 ->
@@ -428,17 +436,52 @@ starts there isInWords line state =
         35 ->
             heading there.at bytes
 
-        96 ->
-            fence ()
-
-        126 ->
+        96 | 126 ->
             fence ()
 
         60 ->
             tagKind (isWords state.leaf) (part there.at (Bytes.width bytes) bytes) |> Maybe.map (\kind -> Lines (Tag kind state.line []))
 
-        _ ->
-            other ()
+        45 ->
+            orElse (\_ -> if isInWords then underlined there bytes else Nothing)
+                (\_ ->
+                    if isRule there.at bytes then
+                        Just (Whole Rule)
+
+                    else
+                        orElse (\_ -> item there isInWords line) table
+                )
+
+        42 ->
+            if isRule there.at bytes then
+                Just (Whole Rule)
+
+            else
+                item there isInWords line
+
+        95 ->
+            if isRule there.at bytes then
+                Just (Whole Rule)
+
+            else
+                Nothing
+
+        61 ->
+            if isInWords then
+                underlined there bytes
+
+            else
+                Nothing
+
+        124 | 58 ->
+            table ()
+
+        byte ->
+            if byte == 43 || byte >= 48 && byte <= 57 then
+                item there isInWords line
+
+            else
+                Nothing
 
 
 orElse : (() -> Maybe a) -> (() -> Maybe a) -> Maybe a
@@ -453,12 +496,9 @@ orElse one two =
 
 {-| The line has only words, or nothing.
 -}
-words : Int -> Bool -> Line -> State -> State
-words matched goesOn line state =
+words : Int -> Bool -> Line -> First -> State -> State
+words matched goesOn line there state =
     let
-        there =
-            first line
-
         text =
             part there.at (Bytes.width line.bytes) line.bytes
     in
@@ -474,20 +514,23 @@ words matched goesOn line state =
             if goesOn then
                 let
                     cells =
-                        cellsOf text |> List.take (List.length table.columns)
+                        cellsOf text
 
                     few =
                         List.length table.columns - List.length cells
 
                     -- One long header and many short rows would be much from little.
                     all =
-                        if table.missing + few > 100000 then
+                        if few < 0 then
+                            List.take (List.length table.columns) cells
+
+                        else if few == 0 || table.missing + few > 100000 then
                             cells
 
                         else
                             cells ++ List.repeat few ""
                 in
-                { state | leaf = Rows { table | missing = table.missing + few } (List.push all rows) }
+                { state | leaf = Rows { table | missing = table.missing + max 0 few } (List.push all rows) }
 
             else
                 wordsAfter there text (closeTo matched (closeLeaf 1 state))
@@ -1188,10 +1231,13 @@ headed there bytes leaf =
                     columns =
                         cellsOf (part there.at (Bytes.width bytes) bytes) |> List.map columnOf
 
+                    last =
+                        List.last lines |> Maybe.withDefault ""
+
                     header =
-                        List.last lines |> Maybe.withDefault "" |> cellsOf
+                        cellsOf last
                 in
-                if List.member -1 columns || List.length columns /= List.length header then
+                if List.member -1 columns || List.length columns /= List.length header || Scan.trim last == "|" then
                     Nothing
 
                 else
@@ -1297,8 +1343,12 @@ cellsFrom bytes i before cells =
             else if byteAt (at + 1) bytes == 124 then
                 cellsFrom bytes (at + 2) (all ++ "|") cells
 
+            else if byteAt (at + 1) bytes == 92 then
+                cellsFrom bytes (at + 2) (all ++ "\\\\") cells
+
             else
-                cellsFrom bytes (min (at + 2) (Bytes.width bytes)) (all ++ part at (at + 2) bytes) cells
+                -- The following character may occupy several bytes.
+                cellsFrom bytes (at + 1) (all ++ "\\") cells
 
 
 bars : Bytes

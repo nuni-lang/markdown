@@ -88,6 +88,41 @@ reading =
             \_ -> Markdown.parse "```elm\na\n\n" |> Expect.equal [ Code "elm" "a\n\n" ]
         , test "a line of only a space that does not break is text" <|
             \_ -> Markdown.parse "\u{00A0}" |> Expect.equal [ Paragraph [ Text "\u{00A0}" ] ]
+        , test "a backslash keeps a multibyte character intact in a header and a cell" <|
+            \_ ->
+                Markdown.parse "|\\é|\n|-|\n|\\茶|"
+                    |> Expect.equal [ Table [ Unset ] [ [ Text "\\é" ] ] [ [ [ Text "\\茶" ] ] ] ]
+        , test "a pipe alone has no header cell" <|
+            \_ -> Markdown.parse "|\n|-" |> Expect.equal [ Paragraph [ Text "|\n|-" ] ]
+        , test "only hard breaks and trailing whitespace split wrapped text" <|
+            \_ ->
+                Markdown.parse "a\nb\n  c \nd\t\ne  \nf\\\ng"
+                    |> Expect.equal [ Paragraph [ Text "a\nb\nc\nd\ne", Break, Text "f", Break, Text "g" ] ]
+        , test "line normalization keeps lone CR before CRLF and replaces NUL" <|
+            \_ ->
+                Markdown.parse "a\r\r\nb\u{0000}c\r"
+                    |> Expect.equal [ Paragraph [ Text "a" ], Paragraph [ Text "b\u{FFFD}c" ] ]
+        , test "a reference label can have 999 characters even when their bytes are many" <|
+            \_ ->
+                let
+                    definition n =
+                        "[" ++ String.repeat n "茶" ++ "]: x"
+
+                    tooMany =
+                        "[" ++ String.repeat 1000 "a" ++ "]: x"
+                in
+                ( Markdown.parse (definition 999), Markdown.parse tooMany )
+                    |> Expect.equal ( [], [ Paragraph [ Text tooMany ] ] )
+        , test "a dotless i is distinct from i in reference labels" <|
+            \_ -> Markdown.parse "[ı]:x\n[i]" |> Expect.equal [ Paragraph [ Text "[i]" ] ]
+        , test "no ASCII controls in URI autolinks" <|
+            \_ -> Markdown.parse "<ab:\u{0001}>" |> Expect.equal [ Paragraph [ Text "<ab:\u{0001}>" ] ]
+        , test "image descriptions keep literal HTML as escaped alternative text" <|
+            \_ -> html "![<i>a</i>]()" |> Expect.equal "<p><img src=\"\" alt=\"&lt;i&gt;a&lt;/i&gt;\"></p>\n"
+        , test "a form feed is not a blank line" <|
+            \_ -> Markdown.parse "\u{000C}" |> Expect.equal [ Paragraph [ Text "\u{000C}" ] ]
+        , test "raw blocks already have a final line break" <|
+            \_ -> html "<a>\n\nb" |> Expect.equal "<a>\n<p>b</p>\n"
         , test "nothing" <|
             \_ -> Expect.equal [] (Markdown.parse "")
         ]

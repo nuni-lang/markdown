@@ -62,7 +62,12 @@ type Side
     | Right
 
 
-{-| -}
+{-| Read a whole document. To bound the work, deeply nested formatting
+is flattened after 100 levels. The block stack has room for 200 entries
+including the page, one per quote and two per nested list. A very long
+reference destination or title can be ignored if expanding it many times
+would produce disproportionate output.
+-}
 parse : String -> List Block
 parse source =
     let
@@ -168,7 +173,7 @@ lineOf references words =
         bytes =
             Bytes.fromString words
     in
-    if Bytes.indexOfAny special 0 bytes == Nothing then
+    if nextSpecial bytes 0 == Nothing then
         if words == "" then
             []
 
@@ -188,9 +193,27 @@ special =
     Bytes.fromString "\n\\`*_~[]!<&"
 
 
+{-| Keep ordinary soft breaks inside the surrounding text. The block
+reader has already removed indentation. Spaces before a break still
+need trimming and can turn it into a hard break.
+-}
+nextSpecial : Bytes -> Int -> Maybe Int
+nextSpecial bytes i =
+    case Bytes.indexOfAny special i bytes of
+        Just at ->
+            if byteAt at bytes == 10 && byteAt (at - 1) bytes /= 32 && byteAt (at - 1) bytes /= 9 then
+                nextSpecial bytes (at + 1)
+
+            else
+                Just at
+
+        Nothing ->
+            Nothing
+
+
 read : Dict String Reference -> Bytes -> Int -> Reading -> Reading
 read references bytes i reading =
-    case Bytes.indexOfAny special i bytes of
+    case nextSpecial bytes i of
         Nothing ->
             plain (part i (Bytes.width bytes) bytes) reading
 
@@ -215,7 +238,7 @@ read references bytes i reading =
                             else
                                 Text "\n"
                     in
-                    read references bytes (Scan.blanks bytes (at + 1)) (add node (plain (withoutSpaces words) reading))
+                    read references bytes (Scan.blanks bytes (at + 1)) (add node (plain (Scan.trimRight words) reading))
 
                 92 ->
                     if next == 10 then
@@ -299,15 +322,6 @@ bracket at sign reading =
     { reading | pieces = Bracket at sign :: reading.pieces, brackets = at :: reading.brackets }
 
 
-withoutSpaces : String -> String
-withoutSpaces words =
-    if String.endsWith " " words || String.endsWith "\t" words then
-        withoutSpaces (String.dropRight 1 words)
-
-    else
-        words
-
-
 runEnd : Int -> Bytes -> Int -> Int
 runEnd sign bytes i =
     if byteAt i bytes == sign then
@@ -343,12 +357,20 @@ runOf sign start end bytes =
 
 isSpace : Char -> Bool
 isSpace c =
-    c == ' ' || c >= '\t' && c <= '\u{000D}' || c == '\u{00A0}' || c == '\u{1680}' || c >= '\u{2000}' && c <= '\u{200A}' || c == '\u{202F}' || c == '\u{205F}' || c == '\u{3000}'
+    c == ' ' || c == '\t' || c == '\n' || c == '\u{000C}' || c == '\u{000D}' || c == '\u{00A0}' || c == '\u{1680}' || c >= '\u{2000}' && c <= '\u{200A}' || c == '\u{202F}' || c == '\u{205F}' || c == '\u{3000}'
 
 
 charAt : Int -> Bytes -> Char
 charAt i bytes =
-    part i (i + 4) bytes |> String.uncons |> Maybe.map Tuple.first |> Maybe.withDefault '\n'
+    let
+        byte =
+            byteAt i bytes
+    in
+    if byte < 128 then
+        Char.fromCode byte
+
+    else
+        part i (i + 4) bytes |> String.uncons |> Maybe.map Tuple.first |> Maybe.withDefault '\n'
 
 
 charBefore : Int -> Bytes -> Char
@@ -530,10 +552,15 @@ isAddress : String -> Bool
 isAddress address =
     case String.split ":" address of
         scheme :: _ :: _ ->
-            String.length scheme >= 2 && String.length scheme <= 32 && isScheme scheme
+            String.length scheme >= 2 && String.length scheme <= 32 && isScheme scheme && not (String.any isControl address)
 
         _ ->
             False
+
+
+isControl : Char -> Bool
+isControl c =
+    Char.toCode c < 32 || Char.toCode c == 127
 
 
 isScheme : String -> Bool
@@ -997,35 +1024,27 @@ wrapped count levels =
 -}
 text : List Inline -> String
 text nodes =
-    List.foldl textAfter "" nodes
+    List.foldl (textAfter False) "" nodes
 
 
-textAfter : Inline -> String -> String
-textAfter node before =
+{-| In image descriptions the literal HTML is part of the alternative
+text. Html.Attributes.alt escapes it when the image is written.
+-}
+textAfter : Bool -> Inline -> String -> String
+textAfter includeHtml node before =
     case node of
-        Text words ->
+        Text words | Span words ->
             before ++ words
 
-        Span words ->
-            before ++ words
+        Emphasis inner | Strong inner | Struck inner | Link _ inner | Image _ inner ->
+            List.foldl (textAfter includeHtml) before inner
 
-        Emphasis inner ->
-            List.foldl textAfter before inner
+        RawInline html ->
+            if includeHtml then
+                before ++ html
 
-        Strong inner ->
-            List.foldl textAfter before inner
-
-        Struck inner ->
-            List.foldl textAfter before inner
-
-        Link _ inner ->
-            List.foldl textAfter before inner
-
-        Image _ inner ->
-            List.foldl textAfter before inner
-
-        RawInline _ ->
-            before
+            else
+                before
 
         Break ->
             before ++ "\n"
@@ -1105,10 +1124,7 @@ inlines blocks =
 inBlock : Block -> List Inline -> List Inline
 inBlock block before =
     case block of
-        Heading _ inner ->
-            List.foldl inInline before inner
-
-        Paragraph inner ->
+        Heading _ inner | Paragraph inner ->
             List.foldl inInline before inner
 
         Quote inner ->
@@ -1137,19 +1153,7 @@ inInline node before =
 inside : Inline -> List Inline
 inside node =
     case node of
-        Emphasis inner ->
-            inner
-
-        Strong inner ->
-            inner
-
-        Struck inner ->
-            inner
-
-        Link _ inner ->
-            inner
-
-        Image _ inner ->
+        Emphasis inner | Strong inner | Struck inner | Link _ inner | Image _ inner ->
             inner
 
         _ ->
@@ -1243,7 +1247,19 @@ isSafe address =
 -}
 toHtml : List Block -> List Html
 toHtml blocks =
-    List.concatMap (\block -> [ blockHtml block, Html.text "\n" ]) blocks
+    case blocks of
+        [] ->
+            []
+
+        (Raw html) :: more ->
+            if String.endsWith "\n" html then
+                Html.raw html :: toHtml more
+
+            else
+                Html.raw html :: Html.text "\n" :: toHtml more
+
+        block :: more ->
+            blockHtml block :: Html.text "\n" :: toHtml more
 
 
 blockHtml : Block -> Html
@@ -1291,8 +1307,11 @@ blockHtml block =
 
         Table sides header rows ->
             let
+                columns =
+                    List.map sideHtml sides
+
                 row cell cells =
-                    Html.tr [] (List.map2 (\side inner -> cell (sideHtml side) (inlineToHtml inner)) (sides ++ List.repeat (List.length cells - List.length sides) Unset) cells)
+                    Html.tr [] (List.map2 (\attrs inner -> cell attrs (inlineToHtml inner)) (columns ++ List.repeat (List.length cells - List.length columns) []) cells)
             in
             Html.table []
                 (Html.thead [] [ row Html.th header ]
@@ -1340,7 +1359,7 @@ itemHtml isTight item =
                         List.push (Html.text "\n") (inlineToHtml inner)
 
                     _ ->
-                        [ blockHtml block, Html.text "\n" ]
+                        toHtml [ block ]
             )
             item
 
@@ -1374,7 +1393,7 @@ inlineToHtml nodes =
                     Html.a (Attributes.href (encoded to) :: titleHtml title) (inlineToHtml inner)
 
                 Image { from, title } inner ->
-                    Html.img (Attributes.src (encoded from) :: Attributes.alt (text inner |> String.replace "\n" " ") :: titleHtml title)
+                    Html.img (Attributes.src (encoded from) :: Attributes.alt (List.foldl (textAfter True) "" inner |> String.replace "\n" " ") :: titleHtml title)
 
                 RawInline html ->
                     Html.raw html
